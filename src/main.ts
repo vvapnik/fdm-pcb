@@ -47,6 +47,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
   </label>
   <form id="settings">
     <label>Sides <select name="sides"><option value="1">1</option><option value="2">2</option></select></label>
+    <label title="Turn the board over before modelling: bottom copper becomes the top (mirrored), the top silkscreen goes underneath. For single-sided THT boards drawn with bottom traces."><input type="checkbox" name="flip" /> Flip board (bottom ↔ top)</label>
     ${fields.map((f) => `<label>${f.label} <input type="number" name="${f.key}" step="${f.step}" value="${settings[f.key]}" /></label>`).join('')}
   </form>
   <table id="layers" hidden><thead><tr><th>File</th><th>Role</th><th>Detected by</th><th>Show</th></tr></thead><tbody></tbody></table>
@@ -89,9 +90,10 @@ const form = $<HTMLFormElement>('#settings');
 form.addEventListener('input', () => {
   const data = new FormData(form);
   settings.sides = Number(data.get('sides')) === 2 ? 2 : 1;
-  const prev = [settings.copperOffset, settings.minClearance];
+  const prev = [settings.copperOffset, settings.minClearance, settings.flip];
+  settings.flip = data.get('flip') === 'on';
   for (const f of fields) (settings[f.key] as number) = Number(data.get(f.key));
-  if (settings.copperOffset !== prev[0] || settings.minClearance !== prev[1]) requestGeometry();
+  if (settings.copperOffset !== prev[0] || settings.minClearance !== prev[1] || settings.flip !== prev[2]) requestGeometry();
 });
 
 // --- Layers -------------------------------------------------------------
@@ -249,6 +251,7 @@ function requestGeometry() {
       drills: layers.filter((l) => l.role === 'drill' && images.has(l.name)).map((l) => images.get(l.name)!),
       copperOffset: settings.copperOffset,
       minClearance: settings.minClearance,
+      flip: settings.flip,
     },
   });
 }
@@ -362,6 +365,8 @@ function reliefSide(): 'top' | 'bottom' {
   const v = $<HTMLSelectElement>('#side').value;
   if (v === 'top' || v === 'bottom') return v;
   // Auto: top copper if the board has it, otherwise bottom (typical THT single-sided).
+  // Use the processed geometry when present, so a flipped board picks its new top.
+  if (geometry) return geometry.copperTop.length || !geometry.copperBottom.length ? 'top' : 'bottom';
   return layers.some((l) => l.role === 'copper-top') || !layers.some((l) => l.role === 'copper-bottom') ? 'top' : 'bottom';
 }
 

@@ -354,7 +354,7 @@ export class Geometry {
     }
     const copperTop = input.copperTop ? this.layerArea(input.copperTop, input.copperOffset) : [];
     const copperBottom = input.copperBottom ? this.layerArea(input.copperBottom, input.copperOffset) : [];
-    return {
+    const g: BoardGeometry = {
       copperTop,
       copperBottom,
       tightTop: this.tight(input.copperTop, copperTop, input),
@@ -368,7 +368,38 @@ export class Geometry {
       slots,
       warnings,
     };
+    return input.flip ? flipBoard(g) : g;
   }
+}
+
+/**
+ * Turn the board over (about its vertical centre line): bottom layers become
+ * top and vice versa, all mirrored. A single-sided THT board with bottom
+ * copper then has its traces on top and the component legend underneath,
+ * and every later step (relief, fixture, stencil, PDF) works on that.
+ */
+export function flipBoard(g: BoardGeometry): BoardGeometry {
+  const all = [g.outline, g.copperTop, g.copperBottom, g.slots];
+  let x1 = Infinity, x2 = -Infinity;
+  for (const set of all) for (const r of set) for (const [x] of r) { x1 = Math.min(x1, x); x2 = Math.max(x2, x); }
+  for (const h of g.holes) { x1 = Math.min(x1, h.x - h.d / 2); x2 = Math.max(x2, h.x + h.d / 2); }
+  const c = x1 === Infinity ? 0 : x1 + x2;
+  // Mirroring reverses winding; reverse the points to keep outer CCW / holes CW.
+  const m = (rs: Ring[]): Ring[] => rs.map((r) => r.map(([x, y]): Pt => [c - x, y]).reverse());
+  return {
+    copperTop: m(g.copperBottom),
+    copperBottom: m(g.copperTop),
+    padsTop: m(g.padsBottom),
+    padsBottom: m(g.padsTop),
+    silkTop: m(g.silkBottom),
+    silkBottom: m(g.silkTop),
+    outline: m(g.outline),
+    holes: g.holes.map((h) => ({ ...h, x: c - h.x })),
+    slots: m(g.slots),
+    tightTop: m(g.tightBottom),
+    tightBottom: m(g.tightTop),
+    warnings: g.warnings,
+  };
 }
 
 export interface GeometryInput {
@@ -381,4 +412,6 @@ export interface GeometryInput {
   copperOffset: number;
   /** Gaps below this width (mm) are reported as too tight for FDM. */
   minClearance: number;
+  /** Turn the board over: swap top/bottom layers and mirror everything. */
+  flip?: boolean;
 }

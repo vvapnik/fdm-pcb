@@ -1,6 +1,8 @@
 /** User-adjustable geometry parameters (millimetres). */
 export interface Settings {
   sides: 1 | 2;
+  /** Turn the board over before modelling (bottom copper → top, legend → bottom). */
+  flip: boolean;
   /** Substrate thickness for a single-sided board. */
   substrate: number;
   /** Substrate thickness of each half of a double-sided board. */
@@ -28,6 +30,7 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   sides: 1,
+  flip: false,
   substrate: 1.6,
   halfSubstrate: 0.6,
   relief: 0.8,
