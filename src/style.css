@@ -14,4 +14,5 @@ tr.muted td { opacity: .5; }
 .dim { opacity: .6; font-size: .85rem; }
 .row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
 #viewer canvas { width: 100%; border-radius: 8px; display: block; margin-top: .5rem; }
+[hidden] { display: none !important; }
 button { padding: .4rem .9rem; }

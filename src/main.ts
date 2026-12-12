@@ -6,9 +6,10 @@ import { imageToSvg, levelsToSvg, sizeMm } from './svg';
 import type { ImageTree } from '@tracespace/plotter';
 import type { PolarityLevel } from './polarity';
 import { ringArea, type BoardGeometry, type Ring } from './geometry';
-import { toStl, type MeshData, type PartName } from './model';
+import { toStl, type Part, type PartName, type SilkSettings } from './model';
 import { Viewer3D } from './viewer3d';
 import { silkscreenPdf } from './pdf';
+import { filaments, to3mf, type Colors } from './threemf';
 import { DEFAULT_STENCIL } from './stencil';
 
 const settings: Settings = { ...DEFAULT_SETTINGS };
@@ -27,6 +28,8 @@ const fields: { key: keyof Settings; label: string; step: number }[] = [
   { key: 'stencilBridge', label: 'Stencil bridge height above plate, mm', step: 0.1 },
   { key: 'stencilBridgeWidth', label: 'Stencil bridge width, mm', step: 0.1 },
   { key: 'stencilBridgeLand', label: 'Stencil bridge overlap onto plate, mm', step: 0.1 },
+  { key: 'silkDepth', label: 'Plastic silkscreen depth, mm', step: 0.1 },
+  { key: 'silkMinWidth', label: 'Plastic silkscreen min line, mm (0.4 nozzle: 0.52, 0.2 nozzle: 0.27)', step: 0.01 },
 ];
 
 /** Preview colours; drawn bottom to top in this order. */
@@ -63,10 +66,17 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       <label id="sidelabel">Relief from <select id="side"><option value="auto">auto</option><option value="top">top copper</option><option value="bottom">bottom copper (mirrored)</option></select></label>
       <label title="Plate with pins at the holes marked blue in Processed geometry (click holes to change)"><input type="checkbox" id="withfixture" /> Alignment fixture</label>
       <label title="Plate with scalpel slots along every copper edge; bridges above the plate hold it together. With a fixture it gets holes for the pins."><input type="checkbox" id="withstencil" /> Foil cutting stencil</label>
+      <span id="silkopts" class="row">
+        <label title="Legend printed into the board as a flush inlay, for the colour 3MF. The STL is not affected.">Plastic silkscreen <select id="silkside"><option value="auto">auto</option><option value="under">underside</option><option value="over">copper side</option><option value="both">both sides</option><option value="none">none</option></select></label>
+        <label>Board <input type="color" id="col-substrate" value="#1f6b3a" /></label>
+        <label title="Same colour as the board = same filament">Copper relief <input type="color" id="col-copper" value="#1f6b3a" /></label>
+        <label>Silkscreen <input type="color" id="col-silkscreen" value="#ffffff" /></label>
+      </span>
       <button id="build3d" type="button">Build 3D</button>
       <span id="downloads"></span>
     </div>
     <p id="status3d" class="dim"></p>
+    <button id="flipview" type="button" hidden>View from below</button>
     <div id="viewer"></div>
   </section>
   <section id="pdfsec" hidden>
@@ -340,7 +350,7 @@ worker.postMessage({ type: 'ping' });
 
 let viewer: Viewer3D | null = null;
 let modelId = 0;
-let parts: { part: PartName; mesh: MeshData }[] = [];
+let parts: Part[] = [];
 let modelName = 'board';
 let builtSettings: Record<string, unknown> | null = null;
 
@@ -371,7 +381,35 @@ function reliefSide(): 'top' | 'bottom' {
 }
 
 // The relief-side choice only matters for single-sided boards.
-form.addEventListener('input', () => ($<HTMLElement>('#sidelabel').hidden = settings.sides === 2));
+form.addEventListener('input', () => {
+  $<HTMLElement>('#sidelabel').hidden = settings.sides === 2;
+  $<HTMLElement>('#silkopts').hidden = settings.sides === 2;
+});
+
+/** Where the plastic legend goes. Auto: the flat underside if the board has a legend there, else the copper side. */
+function silkSettings(side: 'top' | 'bottom'): SilkSettings | undefined {
+  if (settings.sides === 2) return undefined;
+  let v = $<HTMLSelectElement>('#silkside').value;
+  if (v === 'auto') v = (side === 'top' ? geometry?.silkBottom : geometry?.silkTop)?.length ? 'under' : 'over';
+  return { under: v === 'under' || v === 'both', over: v === 'over' || v === 'both', depth: settings.silkDepth, minWidth: settings.silkMinWidth };
+}
+
+const colors = (): Colors => {
+  const c = (n: string) => $<HTMLInputElement>(`#col-${n}`).value;
+  return { substrate: c('substrate'), copper: c('copper'), silkscreen: c('silkscreen') };
+};
+
+/** Coloured bodies where the part has them, plain meshes otherwise. */
+const viewGroups = () => {
+  const c = colors();
+  return parts.map((p) => p.bodies?.map((b) => ({ mesh: b.mesh, color: c[b.name] })) ?? [{ mesh: p.mesh }]);
+};
+$('#silkopts').addEventListener('input', (e) => {
+  if ((e.target as HTMLInputElement).type === 'color' && parts.length) viewer?.show(viewGroups(), true);
+});
+$('#flipview').addEventListener('click', () => {
+  $('#flipview').textContent = viewer?.flip() ? 'View from above' : 'View from below';
+});
 
 $('#build3d').addEventListener('click', () => {
   const side = reliefSide();
@@ -383,6 +421,7 @@ $('#build3d').addEventListener('click', () => {
     halfSubstrate: settings.halfSubstrate,
     relief: settings.relief,
     side,
+    silk: silkSettings(side),
     fixture: $<HTMLInputElement>('#withfixture').checked
       ? { holes: [...pinHoles], clearance: settings.pinClearance, base: settings.fixtureBase, extra: settings.pinExtra }
       : undefined,
@@ -404,6 +443,15 @@ $('#downloads').addEventListener('click', (e) => {
     return;
   }
   const a = document.createElement('a');
+  if ((e.target as HTMLElement).dataset.format === '3mf' && p.bodies) {
+    const c = colors();
+    a.href = URL.createObjectURL(new Blob([to3mf(p.bodies, c, modelName)], { type: 'model/3mf' }));
+    a.download = `${modelName}-color.3mf`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    $('#status3d').textContent = `3MF written: ${p.bodies.map((b) => b.name).join(', ')} — filaments: ${filaments(p.bodies, c).join(', ')}.`;
+    return;
+  }
   a.href = URL.createObjectURL(toStl(p.mesh, `${modelName} ${p.part}`));
   a.download = p.part === 'single' ? `${modelName}-relief.stl` : /^(fixture|stencil)/.test(p.part) ? `${modelName}-${p.part}.stl` : `${modelName}-${p.part}-half.stl`;
   a.click();
@@ -424,7 +472,8 @@ worker.addEventListener('message', (e: MessageEvent<WorkerResponse>) => {
         `<button type="button" data-part="${p.part}">${PART_LABELS[p.part]}</button> ` +
         (/^(fixture|stencil)/.test(p.part)
           ? ''
-          : `<button type="button" data-part="${p.part}" data-format="step">${PART_LABELS[p.part].replace('STL', 'STEP')}</button>`),
+          : `<button type="button" data-part="${p.part}" data-format="step">${PART_LABELS[p.part].replace('STL', 'STEP')}</button>`) +
+        (p.bodies ? ` <button type="button" data-part="${p.part}" data-format="3mf" title="One object with board, copper and silkscreen parts, each with its own filament">Colour 3MF (Bambu Studio)</button>` : ''),
     )
     .join(' ');
   const desc = parts
@@ -437,7 +486,9 @@ worker.addEventListener('message', (e: MessageEvent<WorkerResponse>) => {
   $('#status3d').textContent =
     `Built in ${msg.ms} ms — ${desc} (${stack})` + (msg.warnings.length ? ` · ${msg.warnings.join(' ')}` : '');
   viewer ??= new Viewer3D($('#viewer'));
-  viewer.show(parts.map((p) => p.mesh));
+  viewer.show(viewGroups());
+  $<HTMLElement>('#flipview').hidden = false;
+  $('#flipview').textContent = 'View from below';
 });
 
 worker.addEventListener('message', (e: MessageEvent<WorkerResponse>) => {

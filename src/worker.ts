@@ -7,7 +7,7 @@ import { plot, type ImageTree } from '@tracespace/plotter';
 import { plotLevels, type PolarityLevel } from './polarity';
 import { Geometry, type BoardGeometry, type GeometryInput } from './geometry';
 import { buildStep } from './step';
-import { buildBoard, type BoardSettings, type MeshData, type PartName } from './model';
+import { buildBoard, type BoardSettings, type Part, type PartName } from './model';
 
 export type WorkerRequest =
   | { type: 'ping' }
@@ -22,7 +22,7 @@ export type WorkerResponse =
   | { type: 'ready'; manifoldVersion: string }
   | { type: 'plotted'; id: number; results: PlotResult[] }
   | { type: 'geometry'; id: number; geometry: BoardGeometry; ms: number }
-  | { type: 'model'; id: number; parts?: { part: PartName; mesh: MeshData }[]; warnings: string[]; ms: number; error?: string }
+  | { type: 'model'; id: number; parts?: Part[]; warnings: string[]; ms: number; error?: string }
   | { type: 'step'; id: number; part: PartName; text?: string; bodies?: number; error?: string }
   | { type: 'error'; message: string };
 
@@ -71,7 +71,7 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
         const { parts, warnings } = buildBoard(await manifoldReady, lastGeometry, req.settings);
         post(
           { type: 'model', id: req.id, parts, warnings, ms: Math.round(performance.now() - t) },
-          parts.flatMap((p) => [p.mesh.positions.buffer, p.mesh.indices.buffer]),
+          parts.flatMap((p) => [p.mesh, ...(p.bodies ?? []).map((b) => b.mesh)].flatMap((x) => [x.positions.buffer, x.indices.buffer])),
         );
       } catch (err) {
         post({ type: 'model', id: req.id, warnings: [], ms: 0, error: err instanceof Error ? err.message : String(err) });

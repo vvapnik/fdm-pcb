@@ -22,6 +22,9 @@ export class Viewer3D {
     const sun = new THREE.DirectionalLight('#ffffff', 1.5);
     sun.position.set(-1, -2, 3);
     this.scene.add(sun);
+    const below = new THREE.DirectionalLight('#ffffff', 1.5);
+    below.position.set(1, -2, -3);
+    this.scene.add(below);
     this.scene.add(this.group);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.addEventListener('change', () => this.render());
@@ -42,29 +45,35 @@ export class Viewer3D {
     this.renderer.render(this.scene, this.camera);
   }
 
-  /** Show one or more parts side by side along X, in print orientation. */
-  show(meshes: MeshData[]) {
+  /** Show parts side by side along X, in print orientation; a part is one or more coloured bodies. */
+  show(parts: { mesh: MeshData; color?: string }[][], keepView = false) {
     for (const c of [...this.group.children] as THREE.Mesh[]) {
       this.group.remove(c);
       c.geometry.dispose();
+      (c.material as THREE.Material).dispose();
     }
-    const material = new THREE.MeshStandardMaterial({ color: '#d9a066', roughness: 0.6, metalness: 0.1 });
     let x = 0;
-    for (const data of meshes) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-      geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
-      // Flat shading: duplicate vertices so each face has its own normal.
-      const flat = geo.toNonIndexed();
-      geo.dispose();
-      flat.computeVertexNormals();
-      flat.computeBoundingBox();
-      const b = flat.boundingBox!;
-      const mesh = new THREE.Mesh(flat, material);
-      mesh.position.x = x - b.min.x;
-      x += b.max.x - b.min.x + 5; // 5 mm gap between parts
-      this.group.add(mesh);
+    for (const bodies of parts) {
+      const part = new THREE.Box3();
+      const placed: THREE.Mesh[] = [];
+      for (const { mesh: data, color } of bodies) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
+        geo.setIndex(new THREE.BufferAttribute(data.indices, 1));
+        // Flat shading: duplicate vertices so each face has its own normal.
+        const flat = geo.toNonIndexed();
+        geo.dispose();
+        flat.computeVertexNormals();
+        flat.computeBoundingBox();
+        part.union(flat.boundingBox!);
+        const mesh = new THREE.Mesh(flat, new THREE.MeshStandardMaterial({ color: color ?? '#d9a066', roughness: 0.6, metalness: 0.1 }));
+        placed.push(mesh);
+        this.group.add(mesh);
+      }
+      for (const mesh of placed) mesh.position.x = x - part.min.x;
+      x += part.max.x - part.min.x + 5; // 5 mm gap between parts
     }
+    if (keepView) return this.render();
     const box = new THREE.Box3().setFromObject(this.group);
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3()).length();
@@ -75,5 +84,16 @@ export class Viewer3D {
     this.camera.updateProjectionMatrix();
     this.controls.update();
     this.render();
+  }
+
+  /** Turn the camera to the other side of the board; true when now looking from below. */
+  flip(): boolean {
+    const { y, z } = this.controls.target;
+    // Half a turn about X, so the legend underneath reads upright.
+    this.camera.position.y = 2 * y - this.camera.position.y;
+    this.camera.position.z = 2 * z - this.camera.position.z;
+    this.controls.update();
+    this.render();
+    return this.camera.position.z < z;
   }
 }

@@ -1,6 +1,7 @@
 // 2D board geometry → printable relief solid (manifold-3d).
 import type { ManifoldToplevel, Manifold, CrossSection as CS } from 'manifold-3d';
 import { buildStencil, type StencilSettings } from './stencil';
+import { widenThin } from './silk';
 import { ringArea, type BoardGeometry, type Ring } from './geometry';
 
 export interface ModelSettings {
@@ -10,6 +11,24 @@ export interface ModelSettings {
   relief: number;
   /** Which copper layer forms the relief. */
   side: 'top' | 'bottom';
+  /** Also split the board into per-filament bodies with the silkscreen inlaid. */
+  silk?: SilkSettings;
+}
+
+export interface SilkSettings {
+  /** Legend on the flat underside, on the copper side, or both. */
+  under: boolean;
+  over: boolean;
+  /** Inlay depth, mm. */
+  depth: number;
+  /** Strokes thinner than this are widened, mm. */
+  minWidth: number;
+}
+
+export type BodyName = 'substrate' | 'copper' | 'silkscreen';
+export interface Body {
+  name: BodyName;
+  mesh: MeshData;
 }
 
 export interface MeshData {
@@ -31,7 +50,7 @@ function circleSegments(r: number) {
  * top of it (clipped to the outline), every drill and slot cut through both.
  * Bottom copper is mirrored so the relief reads correctly from the printed side.
  */
-export function buildRelief(m: ManifoldToplevel, g: BoardGeometry, s: ModelSettings): { mesh: MeshData; warnings: string[] } {
+export function buildRelief(m: ManifoldToplevel, g: BoardGeometry, s: ModelSettings): { mesh: MeshData; bodies?: Body[]; warnings: string[] } {
   const warnings: string[] = [];
   const trash: { delete(): void }[] = [];
   const keep = <T extends { delete(): void }>(x: T) => (trash.push(x), x);
@@ -54,25 +73,39 @@ export function buildRelief(m: ManifoldToplevel, g: BoardGeometry, s: ModelSetti
     const substrate = keep(outline.extrude(s.substrate));
     const relief = keep(keep(copperCs.extrude(s.relief)).translate([0, 0, s.substrate]));
     const drill = keep(keep(holes2d.extrude(total + 2)).translate([0, 0, -1]));
-    let solid: Manifold = keep(keep(substrate.add(relief)).subtract(drill));
-    if (s.side === 'bottom') {
-      // Mirror in X, then shift back so the board keeps its original footprint.
-      const { min, max } = solid.boundingBox();
-      solid = keep(keep(solid.mirror([1, 0, 0])).translate([min[0] + max[0], 0, 0]));
-    }
+    const raw = keep(keep(substrate.add(relief)).subtract(drill));
+    // Mirror in X, then shift back so the board keeps its original footprint.
+    const { min, max } = raw.boundingBox();
+    const place = (x: Manifold) =>
+      s.side === 'bottom' ? keep(keep(x.mirror([1, 0, 0])).translate([min[0] + max[0], 0, 0])) : x;
+    const mesh = toMesh(place(raw));
+    if (!s.silk) return { mesh, warnings };
 
-    const mesh = solid.getMesh();
-    const n = mesh.numProp;
-    const positions = new Float32Array((mesh.vertProperties.length / n) * 3);
-    for (let i = 0, j = 0; i < mesh.vertProperties.length; i += n, j += 3) {
-      positions[j] = mesh.vertProperties[i];
-      positions[j + 1] = mesh.vertProperties[i + 1];
-      positions[j + 2] = mesh.vertProperties[i + 2];
-    }
-    return {
-      mesh: { positions, indices: new Uint32Array(mesh.triVerts), volume: solid.volume(), triangles: solid.numTri() },
-      warnings,
+    // The legend is cut into the substrate and filled flush with its own body.
+    const { depth, minWidth, under, over } = s.silk;
+    if (!(depth > 0) || depth * (under && over ? 2 : 1) >= s.substrate) throw new Error('Silkscreen depth must be above 0 and less than the substrate thickness (half of it with both sides).');
+    const inlay = (rings: Ring[], z: number, clip: CS) => {
+      const art = keep(keep(cs(widenThin(m, rings, minWidth)).intersect(clip)).subtract(holes2d));
+      // Clipping at copper, holes and the edge leaves slivers no nozzle can print.
+      const clean = keep(keep(art.offset(-minWidth / 4, 'Miter', 4)).offset(minWidth / 4, 'Miter', 4));
+      return clean.isEmpty() ? [] : [keep(keep(clean.extrude(depth)).translate([0, 0, z]))];
     };
+    const [same, opposite] = s.side === 'top' ? [g.silkTop, g.silkBottom] : [g.silkBottom, g.silkTop];
+    const inlays = [
+      ...(under ? inlay(opposite, 0, outline) : []),
+      ...(over ? inlay(same, s.substrate - depth, keep(outline.subtract(copperCs))) : []),
+    ];
+    const board = keep(substrate.subtract(drill));
+    const bodies: Body[] = [];
+    const add = (name: BodyName, x: Manifold) => {
+      if (!x.isEmpty()) bodies.push({ name, mesh: toMesh(place(x)) });
+    };
+    const silk = keep(m.Manifold.union(inlays));
+    add('substrate', inlays.length ? keep(board.subtract(silk)) : board);
+    add('copper', keep(relief.subtract(drill)));
+    if (inlays.length) add('silkscreen', silk);
+    else if (under || over) warnings.push('No silkscreen on the chosen side.');
+    return { mesh, bodies, warnings };
   } finally {
     for (const t of trash) t.delete();
   }
@@ -105,6 +138,13 @@ export function toStl(mesh: MeshData, name = 'fdm-pcb'): Blob {
 }
 
 export type PartName = 'single' | 'top' | 'bottom' | 'fixture' | 'fixture-top' | 'fixture-bottom' | 'stencil' | 'stencil-top' | 'stencil-bottom';
+
+export interface Part {
+  part: PartName;
+  mesh: MeshData;
+  /** Per-filament bodies of a single-sided board. */
+  bodies?: Body[];
+}
 
 export interface FixtureSettings {
   /** Indices into BoardGeometry.holes that get a pin. */
@@ -189,6 +229,8 @@ export interface BoardSettings {
   relief: number;
   /** Relief side for a single-sided board. */
   side: 'top' | 'bottom';
+  /** Single-sided only: per-filament bodies for the colour 3MF. */
+  silk?: SilkSettings;
   /** Also build an alignment fixture. */
   fixture?: FixtureSettings;
   /** Also build a foil-cutting stencil per relief side. */
@@ -224,21 +266,21 @@ function buildWithFixture(m: ManifoldToplevel, g: BoardGeometry, s: BoardSetting
   if (s.sides === 1) {
     // A single-sided bottom relief is printed mirrored; the jig must match the printed part.
     const f = buildFixture(m, g, s.fixture, stack, s.side === 'bottom');
-    return { parts: [...r.parts, { part: 'fixture' as PartName, mesh: f.mesh }] as { part: PartName; mesh: MeshData }[], warnings: [...r.warnings, ...f.warnings] };
+    return { parts: [...r.parts, { part: 'fixture' as PartName, mesh: f.mesh }] as Part[], warnings: [...r.warnings, ...f.warnings] };
   }
   // Double-sided: one jig per half; the bottom half is printed mirrored, so is its jig.
   const top = buildFixture(m, g, s.fixture, stack, false);
   const bottom = buildFixture(m, g, s.fixture, stack, true);
   return {
-    parts: [...r.parts, { part: 'fixture-top' as PartName, mesh: top.mesh }, { part: 'fixture-bottom' as PartName, mesh: bottom.mesh }] as { part: PartName; mesh: MeshData }[],
+    parts: [...r.parts, { part: 'fixture-top' as PartName, mesh: top.mesh }, { part: 'fixture-bottom' as PartName, mesh: bottom.mesh }] as Part[],
     warnings: [...r.warnings, ...top.warnings],
   };
 }
 
 function buildParts(m: ManifoldToplevel, g: BoardGeometry, s: BoardSettings) {
   if (s.sides === 1) {
-    const r = buildRelief(m, g, { substrate: s.substrate, relief: s.relief, side: s.side });
-    return { parts: [{ part: 'single' as PartName, mesh: r.mesh }] as { part: PartName; mesh: MeshData }[], warnings: r.warnings };
+    const r = buildRelief(m, g, { substrate: s.substrate, relief: s.relief, side: s.side, silk: s.silk });
+    return { parts: [{ part: 'single' as PartName, mesh: r.mesh, bodies: r.bodies }] as Part[], warnings: r.warnings };
   }
   const top = buildRelief(m, g, { substrate: s.halfSubstrate, relief: s.relief, side: 'top' });
   const bottom = buildRelief(m, g, { substrate: s.halfSubstrate, relief: s.relief, side: 'bottom' });
@@ -246,7 +288,7 @@ function buildParts(m: ManifoldToplevel, g: BoardGeometry, s: BoardSettings) {
     parts: [
       { part: 'top' as PartName, mesh: top.mesh },
       { part: 'bottom' as PartName, mesh: bottom.mesh },
-    ] as { part: PartName; mesh: MeshData }[],
+    ] as Part[],
     warnings: [...top.warnings, ...bottom.warnings],
   };
 }

@@ -26,6 +26,9 @@ export interface Settings {
   /** Bridge width along the slot, and how far it rests on the plate each side. */
   stencilBridgeWidth: number;
   stencilBridgeLand: number;
+  /** Plastic silkscreen: inlay depth, and the width thinner strokes are widened to. */
+  silkDepth: number;
+  silkMinWidth: number;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -44,4 +47,8 @@ export const DEFAULT_SETTINGS: Settings = {
   stencilBridge: 1.2,
   stencilBridgeWidth: 1.0,
   stencilBridgeLand: 0.8,
+  silkDepth: 0.4,
+  // Slicers drop first-layer strokes thinner than the first-layer line width
+  // (Bambu Studio: 0.5 mm with a 0.4 nozzle, 0.25 mm with a 0.2 nozzle).
+  silkMinWidth: 0.52,
 };
