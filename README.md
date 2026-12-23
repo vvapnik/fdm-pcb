@@ -12,7 +12,8 @@ files from any CAD (Fusion, KiCad, EasyEDA…) into a 3D-printable **relief PCB*
   legend as separate parts, each with its own filament. The legend is a flush inlay (default 0.4 mm deep) on the flat
   underside or on the copper side, where copper cuts it. Thin strokes are widened so the slicer keeps them: use 0.52 mm
   for a 0.4 mm nozzle and 0.27 mm for a 0.2 mm one (small text is only legible with the 0.2 mm nozzle).
-- **Silkscreen PDF:** vector PDF at exact 1:1 scale for a normal printer.
+- **PDF for a normal printer:** silkscreen and/or copper layers as vectors at exact 1:1 scale. Copper is a cheat sheet for
+  cutting the foil: each layer on its own page, as seen from the foil side.
 
 All thicknesses and clearance settings are adjustable in the UI. No backend: files never leave the browser.
 

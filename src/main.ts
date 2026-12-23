@@ -8,7 +8,7 @@ import type { PolarityLevel } from './polarity';
 import { ringArea, type BoardGeometry, type Ring } from './geometry';
 import { toStl, type Part, type PartName, type SilkSettings } from './model';
 import { Viewer3D } from './viewer3d';
-import { silkscreenPdf } from './pdf';
+import { boardPdf } from './pdf';
 import { filaments, to3mf, type Colors } from './threemf';
 import { DEFAULT_STENCIL } from './stencil';
 
@@ -44,7 +44,7 @@ const ROLE_COLORS: Partial<Record<LayerRole, string>> = {
 
 document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
   <h1>FDM-PCB</h1>
-  <p>Gerber → relief STL for 3D printing + silkscreen PDF. Files never leave your browser.</p>
+  <p>Gerber → relief STL for 3D printing + silkscreen and copper PDF. Files never leave your browser.</p>
   <label class="drop" id="drop">Drop Gerber .zip or files here, or click to choose
     <input type="file" id="files" multiple hidden />
   </label>
@@ -80,12 +80,14 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     <div id="viewer"></div>
   </section>
   <section id="pdfsec" hidden>
-    <h2>Silkscreen PDF</h2>
+    <h2>PDF for paper printing</h2>
     <div class="row">
+      <label><input type="checkbox" id="pdfsilk" checked /> Silkscreen</label>
+      <label title="Cheat sheet for cutting the foil: every copper layer on its own page, as seen from the foil side"><input type="checkbox" id="pdfcopper" /> Copper layers (separate pages)</label>
       <label><input type="checkbox" id="pdfoutline" checked /> Board outline</label>
-      <label><input type="checkbox" id="pdfpads" checked /> Pad outlines</label>
+      <label><input type="checkbox" id="pdfpads" checked /> Pad outlines (silkscreen)</label>
       <label><input type="checkbox" id="pdfholes" checked /> Hole outlines</label>
-      <label><input type="checkbox" id="pdfmirror" /> Mirror both sides (toner transfer)</label>
+      <label><input type="checkbox" id="pdfmirror" /> Mirror both silkscreen sides (toner transfer)</label>
       <button id="pdfbtn" type="button">Download PDF</button>
     </div>
     <p id="statuspdf" class="dim">A4, 1:1. Print at 100% and check the 50 mm ruler.</p>
@@ -514,8 +516,12 @@ $('#pdfbtn').addEventListener('click', () => {
     $('#statuspdf').textContent = 'Geometry is still being built…';
     return;
   }
+  const silk = $<HTMLInputElement>('#pdfsilk').checked;
+  const copper = $<HTMLInputElement>('#pdfcopper').checked;
   try {
-    const blob = silkscreenPdf(geometry, {
+    const blob = boardPdf(geometry, {
+      silk,
+      copper,
       outline: $<HTMLInputElement>('#pdfoutline').checked,
       pads: $<HTMLInputElement>('#pdfpads').checked,
       holes: $<HTMLInputElement>('#pdfholes').checked,
@@ -524,7 +530,7 @@ $('#pdfbtn').addEventListener('click', () => {
     });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `${modelName}-silkscreen.pdf`;
+    a.download = `${modelName}-${[silk && 'silkscreen', copper && 'copper'].filter(Boolean).join('-')}.pdf`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     $('#statuspdf').textContent = `PDF ready (${(blob.size / 1024).toFixed(0)} KB). Print at 100% and check the 50 mm ruler.`;

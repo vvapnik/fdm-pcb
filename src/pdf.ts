@@ -1,15 +1,19 @@
-// Silkscreen → vector PDF at exact 1:1 scale for a normal printer.
+// Silkscreen and copper layers → vector PDF at exact 1:1 scale for a normal printer.
 import { jsPDF } from 'jspdf';
 import type { BoardGeometry, Ring } from './geometry';
 
-export interface SilkPdfOptions {
+export interface BoardPdfOptions {
+  /** Silkscreen sheets. */
+  silk: boolean;
+  /** Copper layers as a foil cutting guide, each on its own page. */
+  copper: boolean;
   /** Draw the board outline as a thin line for cutting/alignment. */
   outline: boolean;
-  /** Outline every pad of that side, as a guide for cutting openings. */
+  /** Silkscreen sheets: outline every pad of that side, as a guide for cutting openings. */
   pads: boolean;
   /** Outline every drill hole and slot. */
   holes: boolean;
-  /** Mirror both sides (toner transfer). By default only the bottom side is mirrored. */
+  /** Silkscreen sheets: mirror both sides (toner transfer). By default only the bottom side is mirrored. */
   mirrorAll: boolean;
   name: string;
 }
@@ -29,7 +33,7 @@ function bounds(rings: Ring[][]): Box | null {
 }
 
 /** Draw rings as one path; ring orientation encodes holes, so nonzero fill is exact. */
-function drawRings(doc: jsPDF, rings: Ring[], map: (p: [number, number]) => [number, number], mode: 'fill' | 'stroke') {
+function drawRings(doc: jsPDF, rings: Ring[], map: (p: [number, number]) => [number, number], mode: 'fill' | 'stroke' | 'fillStroke') {
   if (!rings.length) return;
   for (const r of rings) {
     r.forEach((p, i) => {
@@ -40,6 +44,7 @@ function drawRings(doc: jsPDF, rings: Ring[], map: (p: [number, number]) => [num
     doc.close();
   }
   if (mode === 'fill') doc.fill();
+  else if (mode === 'fillStroke') doc.fillStroke();
   else doc.stroke();
 }
 
@@ -55,62 +60,87 @@ function ruler(doc: jsPDF, x: number, y: number) {
   doc.text('mm — must measure exactly 50 mm', x + 54, y);
 }
 
-export function silkscreenPdf(g: BoardGeometry, o: SilkPdfOptions): Blob {
-  const sides = [
-    { label: 'Top silkscreen', rings: g.silkTop, pads: g.padsTop, mirror: o.mirrorAll },
-    { label: 'Bottom silkscreen (mirrored)', rings: g.silkBottom, pads: g.padsBottom, mirror: !o.mirrorAll },
-  ].filter((s) => s.rings.length || (o.pads && s.pads.length));
-  if (!sides.length) throw new Error('No silkscreen layers loaded.');
+interface Sheet {
+  label: string;
+  rings: Ring[];
+  /** Pads to outline on top of the artwork. */
+  pads: Ring[];
+  mirror: boolean;
+}
 
-  // Frame on outline + silkscreen (silk may overhang the board); the same box for
-  // both sides keeps them aligned with the board.
-  const box = bounds([g.outline, ...sides.map((s) => s.rings), ...sides.map((s) => (o.pads ? s.pads : []))])!;
-  const bw = box.x2 - box.x1, bh = box.y2 - box.y1;
+export function boardPdf(g: BoardGeometry, o: BoardPdfOptions): Blob {
+  const silk: Sheet[] = !o.silk ? [] : [
+    { label: 'Top silkscreen', rings: g.silkTop, pads: o.pads ? g.padsTop : [], mirror: o.mirrorAll },
+    { label: 'Bottom silkscreen (mirrored)', rings: g.silkBottom, pads: o.pads ? g.padsBottom : [], mirror: !o.mirrorAll },
+  ].filter((s) => s.rings.length || s.pads.length);
+  // A cutting guide is looked at, not transferred: always as seen from the foil side.
+  const copper: Sheet[] = !o.copper ? [] : [
+    { label: 'Top copper', rings: g.copperTop, pads: [], mirror: false },
+    { label: 'Bottom copper (mirrored: seen from below)', rings: g.copperBottom, pads: [], mirror: true },
+  ].filter((s) => s.rings.length);
+  if (!o.silk && !o.copper) throw new Error('Select silkscreen or copper layers.');
+  if (!silk.length && !copper.length) throw new Error(`No ${[o.silk && 'silkscreen', o.copper && 'copper'].filter(Boolean).join(' or ')} layers loaded.`);
 
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
   doc.setFontSize(8);
   doc.setFillColor(0, 0, 0);
   doc.setDrawColor(0, 0, 0);
 
-  const headerY = MARGIN;
   const startY = MARGIN + 10;
-  let x = MARGIN, y = startY, rowH = 0;
-  const header = () => {
-    doc.text(`${o.name} — print at 100% / "Actual size", no scaling`, MARGIN, headerY);
+  let pages = 0;
+  const newPage = () => {
+    if (pages++) doc.addPage(); // jsPDF starts with one page
+    doc.text(`${o.name} — print at 100% / "Actual size", no scaling`, MARGIN, MARGIN);
     ruler(doc, MARGIN, PAGE.h - MARGIN);
   };
-  header();
 
-  for (const side of sides) {
-    // Next row / page when it doesn't fit.
-    if (x + bw > PAGE.w - MARGIN && x > MARGIN) { x = MARGIN; y += rowH + GAP; rowH = 0; }
-    if (y + bh + 5 > PAGE.h - MARGIN - 10 && y > startY) { doc.addPage(); header(); x = MARGIN; y = startY; rowH = 0; }
+  /** Lay sheets out on fresh pages, side by side where they fit. */
+  const layOut = (sheets: Sheet[], mode: 'fill' | 'fillStroke') => {
+    // Frame on outline + artwork (silk may overhang the board); the same box for
+    // all sheets keeps them aligned with the board.
+    const box = bounds([g.outline, ...sheets.flatMap((s) => [s.rings, s.pads])])!;
+    const bw = box.x2 - box.x1, bh = box.y2 - box.y1;
     if (bw > PAGE.w - 2 * MARGIN || bh > PAGE.h - 2 * MARGIN - 15) throw new Error(`Board ${bw.toFixed(0)}×${bh.toFixed(0)} mm does not fit on A4.`);
+    let x = MARGIN, y = startY, rowH = 0;
+    newPage();
 
-    const ox = x, oy = y + 4;
-    // Gerber is Y-up, PDF is Y-down; mirroring flips X within the board box.
-    const map = ([px, py]: [number, number]): [number, number] => [
-      ox + (side.mirror ? box.x2 - px : px - box.x1),
-      oy + (box.y2 - py),
-    ];
-    doc.text(side.label, ox, y + 1);
-    drawRings(doc, side.rings, map, 'fill');
-    // Cut guides: hairline outlines so pads and holes can be cut out of the sheet.
-    doc.setLineWidth(0.08);
-    if (o.pads) drawRings(doc, side.pads, map, 'stroke');
-    if (o.holes) {
-      for (const h of g.holes) {
-        const [cx, cy] = map([h.x, h.y]);
-        doc.circle(cx, cy, h.d / 2, 'S');
-      }
-      drawRings(doc, g.slots, map, 'stroke');
-    }
-    if (o.outline && g.outline.length) {
+    for (const side of sheets) {
+      // Next row / page when it doesn't fit.
+      if (x + bw > PAGE.w - MARGIN && x > MARGIN) { x = MARGIN; y += rowH + GAP; rowH = 0; }
+      if (y + bh + 5 > PAGE.h - MARGIN - 10 && y > startY) { newPage(); x = MARGIN; y = startY; rowH = 0; }
+
+      const ox = x, oy = y + 4;
+      // Gerber is Y-up, PDF is Y-down; mirroring flips X within the board box.
+      const map = ([px, py]: [number, number]): [number, number] => [
+        ox + (side.mirror ? box.x2 - px : px - box.x1),
+        oy + (box.y2 - py),
+      ];
+      doc.text(side.label, ox, y + 1);
       doc.setLineWidth(0.1);
-      drawRings(doc, g.outline, map, 'stroke');
+      // Copper is light grey with a crisp cut line: easy to follow, saves ink.
+      if (mode === 'fillStroke') doc.setFillColor(215, 215, 215);
+      drawRings(doc, side.rings, map, mode);
+      doc.setFillColor(0, 0, 0);
+      // Cut guides: hairline outlines so pads and holes can be cut out of the sheet.
+      doc.setLineWidth(0.08);
+      drawRings(doc, side.pads, map, 'stroke');
+      if (o.holes) {
+        for (const h of g.holes) {
+          const [cx, cy] = map([h.x, h.y]);
+          doc.circle(cx, cy, h.d / 2, 'S');
+        }
+        drawRings(doc, g.slots, map, 'stroke');
+      }
+      if (o.outline && g.outline.length) {
+        doc.setLineWidth(0.1);
+        drawRings(doc, g.outline, map, 'stroke');
+      }
+      x += bw + GAP;
+      rowH = Math.max(rowH, bh + 5);
     }
-    x += bw + GAP;
-    rowH = Math.max(rowH, bh + 5);
-  }
+  };
+
+  if (silk.length) layOut(silk, 'fill');
+  for (const c of copper) layOut([c], 'fillStroke');
   return doc.output('blob');
 }
