@@ -13,7 +13,7 @@ files from any CAD (Fusion, KiCad, EasyEDA…) into a 3D-printable **relief PCB*
   underside or on the copper side, where copper cuts it. Thin strokes are widened so the slicer keeps them: use 0.52 mm
   for a 0.4 mm nozzle and 0.27 mm for a 0.2 mm one (small text is only legible with the 0.2 mm nozzle).
 - **PDF for a normal printer:** silkscreen and/or copper layers as vectors at exact 1:1 scale. Copper is a cheat sheet for
-  cutting the foil: each layer on its own page, as seen from the foil side.
+  cutting the foil, as seen from the foil side. Layers share a page where they fit, or go on separate pages.
 
 All thicknesses and clearance settings are adjustable in the UI. No backend: files never leave the browser.
 

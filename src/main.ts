@@ -83,7 +83,8 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     <h2>PDF for paper printing</h2>
     <div class="row">
       <label><input type="checkbox" id="pdfsilk" checked /> Silkscreen</label>
-      <label title="Cheat sheet for cutting the foil: every copper layer on its own page, as seen from the foil side"><input type="checkbox" id="pdfcopper" /> Copper layers (separate pages)</label>
+      <label title="Cheat sheet for cutting the foil: copper layers as seen from the foil side"><input type="checkbox" id="pdfcopper" /> Copper layers</label>
+      <label title="Off: drawings share a page as far as they fit"><input type="checkbox" id="pdfseparate" /> Each layer on its own page</label>
       <label><input type="checkbox" id="pdfoutline" checked /> Board outline</label>
       <label><input type="checkbox" id="pdfpads" checked /> Pad outlines (silkscreen)</label>
       <label><input type="checkbox" id="pdfholes" checked /> Hole outlines</label>
@@ -522,6 +523,7 @@ $('#pdfbtn').addEventListener('click', () => {
     const blob = boardPdf(geometry, {
       silk,
       copper,
+      separatePages: $<HTMLInputElement>('#pdfseparate').checked,
       outline: $<HTMLInputElement>('#pdfoutline').checked,
       pads: $<HTMLInputElement>('#pdfpads').checked,
       holes: $<HTMLInputElement>('#pdfholes').checked,

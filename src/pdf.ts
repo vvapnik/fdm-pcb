@@ -5,8 +5,10 @@ import type { BoardGeometry, Ring } from './geometry';
 export interface BoardPdfOptions {
   /** Silkscreen sheets. */
   silk: boolean;
-  /** Copper layers as a foil cutting guide, each on its own page. */
+  /** Copper layers as a foil cutting guide. */
   copper: boolean;
+  /** Every drawing on its own page; otherwise they share pages as far as they fit. */
+  separatePages: boolean;
   /** Draw the board outline as a thin line for cutting/alignment. */
   outline: boolean;
   /** Silkscreen sheets: outline every pad of that side, as a guide for cutting openings. */
@@ -66,18 +68,20 @@ interface Sheet {
   /** Pads to outline on top of the artwork. */
   pads: Ring[];
   mirror: boolean;
+  /** Copper is light grey with a crisp cut line: easy to follow, saves ink. */
+  mode: 'fill' | 'fillStroke';
 }
 
 export function boardPdf(g: BoardGeometry, o: BoardPdfOptions): Blob {
-  const silk: Sheet[] = !o.silk ? [] : [
-    { label: 'Top silkscreen', rings: g.silkTop, pads: o.pads ? g.padsTop : [], mirror: o.mirrorAll },
-    { label: 'Bottom silkscreen (mirrored)', rings: g.silkBottom, pads: o.pads ? g.padsBottom : [], mirror: !o.mirrorAll },
-  ].filter((s) => s.rings.length || s.pads.length);
+  const silk: Sheet[] = !o.silk ? [] : ([
+    { label: 'Top silkscreen', rings: g.silkTop, pads: o.pads ? g.padsTop : [], mirror: o.mirrorAll, mode: 'fill' },
+    { label: 'Bottom silkscreen (mirrored)', rings: g.silkBottom, pads: o.pads ? g.padsBottom : [], mirror: !o.mirrorAll, mode: 'fill' },
+  ] satisfies Sheet[]).filter((s) => s.rings.length || s.pads.length);
   // A cutting guide is looked at, not transferred: always as seen from the foil side.
-  const copper: Sheet[] = !o.copper ? [] : [
-    { label: 'Top copper', rings: g.copperTop, pads: [], mirror: false },
-    { label: 'Bottom copper (mirrored: seen from below)', rings: g.copperBottom, pads: [], mirror: true },
-  ].filter((s) => s.rings.length);
+  const copper: Sheet[] = !o.copper ? [] : ([
+    { label: 'Top copper', rings: g.copperTop, pads: [], mirror: false, mode: 'fillStroke' },
+    { label: 'Bottom copper (mirrored: seen from below)', rings: g.copperBottom, pads: [], mirror: true, mode: 'fillStroke' },
+  ] satisfies Sheet[]).filter((s) => s.rings.length);
   if (!o.silk && !o.copper) throw new Error('Select silkscreen or copper layers.');
   if (!silk.length && !copper.length) throw new Error(`No ${[o.silk && 'silkscreen', o.copper && 'copper'].filter(Boolean).join(' or ')} layers loaded.`);
 
@@ -95,7 +99,7 @@ export function boardPdf(g: BoardGeometry, o: BoardPdfOptions): Blob {
   };
 
   /** Lay sheets out on fresh pages, side by side where they fit. */
-  const layOut = (sheets: Sheet[], mode: 'fill' | 'fillStroke') => {
+  const layOut = (sheets: Sheet[]) => {
     // Frame on outline + artwork (silk may overhang the board); the same box for
     // all sheets keeps them aligned with the board.
     const box = bounds([g.outline, ...sheets.flatMap((s) => [s.rings, s.pads])])!;
@@ -117,9 +121,8 @@ export function boardPdf(g: BoardGeometry, o: BoardPdfOptions): Blob {
       ];
       doc.text(side.label, ox, y + 1);
       doc.setLineWidth(0.1);
-      // Copper is light grey with a crisp cut line: easy to follow, saves ink.
-      if (mode === 'fillStroke') doc.setFillColor(215, 215, 215);
-      drawRings(doc, side.rings, map, mode);
+      if (side.mode === 'fillStroke') doc.setFillColor(215, 215, 215);
+      drawRings(doc, side.rings, map, side.mode);
       doc.setFillColor(0, 0, 0);
       // Cut guides: hairline outlines so pads and holes can be cut out of the sheet.
       doc.setLineWidth(0.08);
@@ -140,7 +143,8 @@ export function boardPdf(g: BoardGeometry, o: BoardPdfOptions): Blob {
     }
   };
 
-  if (silk.length) layOut(silk, 'fill');
-  for (const c of copper) layOut([c], 'fillStroke');
+  const sheets: Sheet[] = [...silk, ...copper];
+  if (o.separatePages) for (const s of sheets) layOut([s]);
+  else layOut(sheets);
   return doc.output('blob');
 }
